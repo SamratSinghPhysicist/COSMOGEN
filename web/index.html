@@ -3,28 +3,31 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>COSMOGEN — Living Emergent World</title>
+  <title>COSMOGEN 3D — Living Emergent World</title>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-  <!-- Full-Screen 2.5D Game World Canvas -->
+  <!-- Full-Screen 3D WebGL World Canvas -->
   <canvas id="worldCanvas"></canvas>
+
+  <!-- Crisp 2D Projected Name & Thought Bubble Overlay -->
+  <div id="labelsLayer" class="labels-layer"></div>
 
   <!-- Floating Compact Top Control Bar -->
   <header class="hud-top">
     <div class="hud-brand">
       <span class="pulse-dot"></span>
-      <span class="title">COSMOGEN</span>
+      <span class="title">COSMOGEN 3D</span>
       <span class="day-pill" id="statDay">Day 0.0 • Morning • 20°C</span>
     </div>
 
     <div class="hud-counts">
-      <span class="pop-chip"><span class="ico">🧑</span><b id="statHumans">8</b> Humans</span>
-      <span class="pop-chip"><span class="ico">🐺</span><b id="statCanids">8</b> Canids</span>
-      <span class="pop-chip"><span class="ico">🐱</span><b id="statFelids">6</b> Cats</span>
-      <span class="pop-chip"><span class="ico">🦌</span><b id="statFauna">34</b> Deer & Birds</span>
-      <span class="pop-chip fire-chip"><span class="ico">🔥</span><b id="statFires">0</b> Fires</span>
-      <span class="pop-chip"><span class="ico">🧬</span>Gen <b id="statGen">0</b></span>
+      <span class="pop-chip">🧑 <b id="statHumans">8</b> Humans</span>
+      <span class="pop-chip">🐺 <b id="statCanids">8</b> Canids</span>
+      <span class="pop-chip">🐱 <b id="statFelids">6</b> Cats</span>
+      <span class="pop-chip">🦌 <b id="statFauna">34</b> Deer & Birds</span>
+      <span class="pop-chip fire-chip">🔥 <b id="statFires">0</b> Fires</span>
+      <span class="pop-chip">🧬 Gen <b id="statGen">0</b></span>
     </div>
 
     <div class="hud-controls">
@@ -35,10 +38,11 @@
         <button class="btn speed-btn" data-speed="25">25×</button>
         <button class="btn speed-btn" data-speed="100">100×</button>
       </div>
-      <button id="btnCenterValley" class="btn" title="Zoom to human valley">🌿 Valley</button>
-      <button id="btnResetCam" class="btn" title="Zoom out to entire world map">🗺️ Map</button>
-      <button id="btnLightning" class="btn" title="Click anywhere on ground to strike natural lightning">⚡</button>
-      <button id="btnToggleCard" class="btn" title="Show/hide Mind Inspector">🧠 Mind</button>
+      <button id="btnCloseUp" class="btn" title="Close-up camera to watch gestures">👁️ Close-Up</button>
+      <button id="btnCenterValley" class="btn" title="3D valley camera">🌿 Valley</button>
+      <button id="btnResetCam" class="btn" title="High-altitude overview">🗺️ Sky</button>
+      <button id="btnLightning" class="btn" title="Click terrain to strike natural lightning">⚡</button>
+      <button id="btnToggleCard" class="btn" title="Show/hide Mind Card">🧠 Mind</button>
       <button id="btnReset" class="btn btn-danger" title="Start a fresh universe">New</button>
     </div>
   </header>
@@ -46,12 +50,12 @@
   <!-- Floating Bottom-Left Plain-English Story Feed -->
   <div class="story-ticker" id="storyTicker"></div>
 
-  <!-- Floating Bottom-Center Simple Legend / Controls Hint -->
+  <!-- Floating Bottom Controls Hint -->
   <div class="hint-bar">
-    <span>Drag to pan • Scroll to zoom • Click any Human, Wolf, Cat, or Deer to see what they're thinking</span>
-    <label class="mini-check"><input type="checkbox" id="chkFollow" checked /> Follow Selected</label>
-    <label class="mini-check"><input type="checkbox" id="chkBubbles" checked /> Thought Bubbles</label>
-    <label class="mini-check">Climate <input type="range" id="climateSlider" min="-15" max="15" step="1" value="0" style="width:70px" /> <span id="climateLabel">0°C</span></label>
+    <span>Left-drag: Orbit 3D • Right-drag / WASD: Move • Scroll: Zoom • Click character to inspect</span>
+    <label class="mini-check"><input type="checkbox" id="chkFollow" checked /> Follow</label>
+    <label class="mini-check"><input type="checkbox" id="chkBubbles" checked /> Bubbles</label>
+    <label class="mini-check">Climate <input type="range" id="climateSlider" min="-15" max="15" step="1" value="0" style="width:65px" /> <span id="climateLabel">0°C</span></label>
   </div>
 
   <!-- Floating Right Plain-English Character & Mind Card -->
@@ -64,7 +68,7 @@
 
     <div class="drawer-body">
       <div id="dtab-story" class="dpanel active">
-        <div id="characterCard">Click any character on the map to read their mind!</div>
+        <div id="characterCard">Click any character in 3D to read their mind!</div>
       </div>
       <div id="dtab-world" class="dpanel">
         <div id="worldProgressCard"></div>
@@ -75,6 +79,6 @@
     </div>
   </aside>
 
-  <script src="/static/app.js"></script>
+  <script type="module" src="/static/app.js"></script>
 </body>
 </html>

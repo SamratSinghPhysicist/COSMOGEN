@@ -429,12 +429,26 @@ public:
                         perceived.push_back(pi);
                     }
 
-                    if (!need_decision) continue;
                     for (int oi : creature_grid[sidx]) {
                         if (oi == ci) continue;
                         const Creature& other = creatures[oi];
                         if (!other.alive) continue;
                         float d2 = sqrf(other.x - c.x) + sqrf(other.y - c.y);
+
+                        // Soft physical body collision separation (prevents mesh clipping)
+                        bool intimate_pair = (c.brain.current_action == ACT_MATE || c.brain.current_action == ACT_SOCIAL_GROOM)
+                                          && static_cast<int32_t>(other.id) == c.brain.focus_creature_id;
+                        float min_sep = intimate_pair ? 0.62f : (c.radius + other.radius + 0.20f);
+                        if (d2 < min_sep * min_sep) {
+                            float d_cur = std::sqrt(std::max(1e-5f, d2));
+                            float push = std::min(0.35f, (min_sep - d_cur) * 0.45f);
+                            float nx_dir = (d_cur > 1e-3f) ? ((c.x - other.x) / d_cur) : std::cos(static_cast<float>(c.id));
+                            float ny_dir = (d_cur > 1e-3f) ? ((c.y - other.y) / d_cur) : std::sin(static_cast<float>(c.id));
+                            c.x = clampf(c.x + nx_dir * push, 3.0f, WORLD_SIZE - 3.0f);
+                            c.y = clampf(c.y + ny_dir * push, 3.0f, WORLD_SIZE - 3.0f);
+                        }
+
+                        if (!need_decision) continue;
                         if (d2 > max_sense * max_sense) continue;
                         float dist = std::sqrt(d2);
                         float held_sharp = 0.0f;
@@ -466,10 +480,29 @@ public:
                     if (pi.is_creature) creature_items.push_back(pi);
                     else matter_items.push_back(pi);
                 }
-                if (matter_items.size() > 22) {
-                    std::partial_sort(matter_items.begin(), matter_items.begin() + 22, matter_items.end(),
+                // Biological olfactory/visual salience: never let nearby pebbles blind a creature to distant food, warmth, or prey
+                if (matter_items.size() > 32) {
+                    std::vector<PerceivedItem> nearest = matter_items;
+                    std::partial_sort(nearest.begin(), nearest.begin() + 16, nearest.end(),
                         [](const PerceivedItem& a, const PerceivedItem& b) { return a.dist < b.dist; });
-                    matter_items.resize(22);
+                    std::vector<PerceivedItem> salient;
+                    salient.reserve(32);
+                    for (int k = 0; k < 16; ++k) salient.push_back(nearest[k]);
+                    std::sort(matter_items.begin(), matter_items.end(),
+                        [](const PerceivedItem& a, const PerceivedItem& b) {
+                            float sa = (a.features[8] + a.features[9] + a.features[3] + a.features[11]) / (1.0f + 0.05f * a.dist);
+                            float sb = (b.features[8] + b.features[9] + b.features[3] + b.features[11]) / (1.0f + 0.05f * b.dist);
+                            return sa > sb;
+                        });
+                    for (const auto& si : matter_items) {
+                        if (salient.size() >= 32) break;
+                        bool dup = false;
+                        for (const auto& ex : salient) {
+                            if (ex.matter_id == si.matter_id) { dup = true; break; }
+                        }
+                        if (!dup) salient.push_back(si);
+                    }
+                    matter_items.swap(salient);
                 }
                 if (creature_items.size() > 12) {
                     std::partial_sort(creature_items.begin(), creature_items.begin() + 12, creature_items.end(),
@@ -480,10 +513,10 @@ public:
                 perceived.insert(perceived.end(), matter_items.begin(), matter_items.end());
                 perceived.insert(perceived.end(), creature_items.begin(), creature_items.end());
 
-                // Sample nearby liquid water cells (glinting water visibility ~84m)
+                // Sample nearby liquid water cells (~112m horizon so thirsty creatures spot rivers & lakes reliably)
                 int wgx, wgy;
                 env.world_to_grid(c.x, c.y, wgx, wgy);
-                int wrad = 9;
+                int wrad = (c.phys.hydration < 0.55f) ? 12 : 9;
                 float best_wd2 = 1e9f;
                 int best_wx = -1, best_wy = -1;
                 for (int dy = -wrad; dy <= wrad; ++dy) {
@@ -638,8 +671,11 @@ private:
     float execute_creature_action(Creature& c, float dt) {
         float exertion = 0.1f;
         uint8_t act = c.brain.current_action;
+        c.brain.action_pulse = std::max(0.0f, c.brain.action_pulse - dt * 1.15f);
 
         if (act == ACT_IDLE_REST) {
+            c.brain.in_contact = true;
+            c.brain.contact_subkind = 0;
             c.vx *= std::exp(-8.0f * dt);
             c.vy *= std::exp(-8.0f * dt);
             return 0.02f;
@@ -669,27 +705,34 @@ private:
 
         // Locomotion steering
         if (act == ACT_FLEE && dist > 0.01f) {
+            c.brain.in_contact = false;
             float ang = std::atan2(-dy, -dx);
             c.heading = ang;
             c.vx = std::cos(ang) * max_speed;
             c.vy = std::sin(ang) * max_speed;
             exertion = 0.88f;
         } else if (act == ACT_EXPLORE) {
+            c.brain.in_contact = false;
             if (dist < 2.5f) {
-                // Sensory gradient sampling (moisture/vapor when thirsty, social pheromones when seeking kin/mates)
-                float best_dir = c.heading + rng.normal(0.0f, 0.9f);
-                bool need_water = (c.phys.hydration < 0.65f);
-                bool seek_kin   = (c.genome.oxytocin_gain > 0.50f && (c.phys.oxytocin < 0.65f || c.phys.repro_hormone > 0.45f));
-                if (need_water || seek_kin) {
+                // Sensory gradient sampling: moisture when thirsty, sweet/protein scents when hungry, social scent when lonely
+                float best_dir = c.heading + rng.normal(0.0f, 0.85f);
+                bool need_water = (c.phys.hydration < 0.62f);
+                bool need_food  = (c.phys.glucose < 0.58f);
+                bool seek_kin   = (c.genome.oxytocin_gain > 0.50f && c.phys.oxytocin < 0.40f && !need_water && !need_food);
+                if (need_water || need_food || seek_kin) {
                     float best_cue = -1.0f;
                     for (int s = 0; s < 8; ++s) {
                         float cand_ang = (static_cast<float>(s) / 8.0f) * 2.0f * PI + rng.range(-0.15f, 0.15f);
-                        float sx = clampf(c.x + std::cos(cand_ang) * 28.0f, 4.0f, WORLD_SIZE - 4.0f);
-                        float sy = clampf(c.y + std::sin(cand_ang) * 28.0f, 4.0f, WORLD_SIZE - 4.0f);
+                        float sx = clampf(c.x + std::cos(cand_ang) * 30.0f, 4.0f, WORLD_SIZE - 4.0f);
+                        float sy = clampf(c.y + std::sin(cand_ang) * 30.0f, 4.0f, WORLD_SIZE - 4.0f);
                         const WorldCell& wc = env.cell_at(sx, sy);
                         float cue = 0.0f;
-                        if (need_water) cue += wc.scent[2] * (0.6f + c.genome.olfaction_gain) + wc.soil_moisture * 0.4f - wc.elevation * 0.015f;
-                        if (seek_kin)   cue += wc.scent[3] * (0.5f + c.genome.olfaction_gain) * 0.85f;
+                        if (need_water) cue += wc.scent[2] * (0.6f + c.genome.olfaction_gain) + wc.soil_moisture * 0.45f - wc.elevation * 0.015f;
+                        if (need_food) {
+                            cue += (wc.scent[0] * (c.genome.amylase_gut + 0.3f) + wc.scent[1] * c.genome.protease_gut) * (0.7f + c.genome.olfaction_gain);
+                            if (wc.water_depth < 0.12f) cue += wc.vegetation * 0.25f;
+                        }
+                        if (seek_kin)   cue += wc.scent[3] * (0.4f + c.genome.olfaction_gain) * 0.65f;
                         if (cue > best_cue) { best_cue = cue; best_dir = cand_ang; }
                     }
                 }
@@ -702,6 +745,7 @@ private:
             c.vy = std::sin(ang) * max_speed * 0.58f;
             exertion = 0.38f;
         } else if (dist > reach && act != ACT_DROP) {
+            c.brain.in_contact = false;
             float ang = std::atan2(dy, dx);
             c.heading = ang;
             bool fast_pursuit = (act == ACT_STRIKE || act == ACT_MATE || act == ACT_SOCIAL_GROOM);
@@ -710,16 +754,25 @@ private:
             c.vy = std::sin(ang) * spd;
             exertion = fast_pursuit ? 0.72f : 0.44f;
         } else {
-            // Within physical interaction range -> execute contact physics
+            // Within physical interaction range -> execute contact physics & animation pose
+            c.brain.in_contact = true;
             c.vx *= std::exp(-10.0f * dt);
             c.vy *= std::exp(-10.0f * dt);
             if (dist > 0.01f) c.heading = std::atan2(dy, dx);
+            if (act == ACT_MATE && target_c && dist > 0.85f) {
+                // Draw intimate partners into close physical embrace spacing (~0.75m)
+                float pull = std::min(dist - 0.75f, max_speed * dt);
+                if (pull > 0.0f) {
+                    c.x += (dx / dist) * pull;
+                    c.y += (dy / dist) * pull;
+                }
+            }
             exertion = 0.25f;
 
-            // Throttle discrete contact actions (~once per 0.8s) while applying continuous movement
+            // Throttle discrete contact actions (~once per 1.15s) while allowing fresh brain decisions between pulses
             c.brain.action_timer -= dt;
             if (c.brain.action_timer <= 0.0f) {
-                c.brain.action_timer = 0.85f;
+                c.brain.action_timer = (act == ACT_MATE) ? 3.8f : 1.15f;
                 perform_contact_interaction(c, target_m, target_c, tx, ty, reach);
             }
         }
@@ -766,6 +819,7 @@ private:
         float reach
     ) {
         uint8_t act = c.brain.current_action;
+        c.brain.action_pulse = 1.0f;
         float outcome[OUTCOME_DIM] = {};
         bool learned_now = false;
         bool punished = false;
@@ -799,6 +853,8 @@ private:
         } else if (act == ACT_INGEST) {
             // Case A: Infant nursing from lactating mother
             if (target_c && c.phys.stage == STAGE_INFANT && target_c->phys.lactation_reserve > 0.05f) {
+                c.brain.contact_subkind = 3; // nursing
+                c.brain.decision_cooldown = std::min(c.brain.decision_cooldown, 0.45f);
                 float milk = std::min(0.18f, target_c->phys.lactation_reserve);
                 target_c->phys.lactation_reserve -= milk * 0.4f;
                 c.phys.hydration = std::min(1.0f, c.phys.hydration + milk * 1.4f);
@@ -813,9 +869,8 @@ private:
             }
             // Case B: Physical Matter ingestion
             else if (target_m && target_m->alive) {
-                float pre_hyd = c.phys.hydration;
-                float pre_eng = c.phys.glucose + c.phys.adipose_fat;
-                float pre_int = c.phys.integrity - c.phys.toxin_load * 0.5f;
+                c.brain.contact_subkind = 2; // eating solid food
+                c.brain.decision_cooldown = std::min(c.brain.decision_cooldown, 0.45f);
                 float bite_frac = clampf(0.42f / std::max(0.25f, target_m->mass), 0.15f, 0.70f);
                 IngestionResult res = chem::evaluate_ingestion(*target_m, c.genome, bite_frac);
 
@@ -830,7 +885,7 @@ private:
                     c.phys.bleeding_rate = std::max(0.0f, c.phys.bleeding_rate - res.medicinal_heal * 0.5f);
                     c.phys.integrity = std::min(1.0f, c.phys.integrity + res.medicinal_heal * 0.25f);
                 }
-                c.phys.integrity = std::max(0.0f, c.phys.integrity - res.discomfort_pain * 0.35f);
+                c.phys.integrity = std::max(0.10f, c.phys.integrity - res.discomfort_pain * 0.08f);
 
                 target_m->nutrition_left = std::max(0.0f, target_m->nutrition_left - bite_frac);
                 if (target_m->nutrition_left <= 0.03f && (target_m->chem.silicate + target_m->chem.metal) < 0.2f) {
@@ -839,10 +894,10 @@ private:
                     target_m->alive = false;
                 }
 
-                outcome[OUT_HYDRATION] = (c.phys.hydration - pre_hyd) * 2.5f;
-                outcome[OUT_ENERGY]    = ((c.phys.glucose + c.phys.adipose_fat) - pre_eng) * 2.8f + res.protein_gain;
+                outcome[OUT_HYDRATION] = res.hydration_gain * 2.8f;
+                outcome[OUT_ENERGY]    = (res.glucose_gain + res.fat_gain + res.protein_gain * 0.6f) * 2.8f;
                 outcome[OUT_WARMTH]    = res.warmth_delta;
-                outcome[OUT_INTEGRITY] = ((c.phys.integrity - c.phys.toxin_load * 0.5f) - pre_int) * 2.4f - res.discomfort_pain * 1.4f;
+                outcome[OUT_INTEGRITY] = -(res.toxin_added * 1.8f + res.pathogen_added * 1.1f + res.discomfort_pain * 1.4f) + res.medicinal_heal * 1.2f;
                 outcome[OUT_AROUSAL]   = 0.25f;
 
                 if (c.brain.protos[c.brain.focus_proto].confidence[ACT_INGEST] < 0.20f) {
@@ -860,16 +915,17 @@ private:
                 }
                 learned_now = true;
             }
-            // Case C: Drinking surface liquid water OR grazing vegetation via real gut enzymes
-            else {
+            // Case C: Drinking surface liquid water OR grazing vegetation (only when actually targeting a terrain patch!)
+            else if (c.brain.focus_matter_id < 0 && c.brain.focus_creature_id < 0) {
                 WorldCell& wc_t = env.cell_at(tx, ty);
                 WorldCell& wc_s = env.cell_at(c.x, c.y);
                 WorldCell& wc = (wc_s.water_depth > 0.03f) ? wc_s : wc_t;
-                if (wc.water_depth > 0.03f) {
-                    float pre_hyd = c.phys.hydration;
-                    c.phys.hydration = std::min(1.0f, c.phys.hydration + 0.34f);
-                    c.phys.pathogen_load = std::min(1.0f, c.phys.pathogen_load + wc.water_pathogen * 0.12f);
-                    outcome[OUT_HYDRATION] = (c.phys.hydration - pre_hyd) * 2.8f;
+                if (wc.water_depth > 0.03f && c.phys.hydration < 0.96f) {
+                    c.brain.contact_subkind = 1; // drinking surface water!
+                    c.brain.decision_cooldown = std::min(c.brain.decision_cooldown, 0.45f);
+                    c.phys.hydration = std::min(1.0f, c.phys.hydration + 0.36f);
+                    c.phys.pathogen_load = std::min(1.0f, c.phys.pathogen_load + wc.water_pathogen * 0.05f);
+                    outcome[OUT_HYDRATION] = 0.36f * 2.8f;
                     outcome[OUT_INTEGRITY] = -wc.water_pathogen * 0.15f;
                     outcome[OUT_AROUSAL]   = 0.20f;
                     if (c.brain.protos[c.brain.focus_proto].confidence[ACT_INGEST] < 0.20f) {
@@ -880,21 +936,29 @@ private:
                     }
                     learned_now = true;
                 } else if (wc_s.vegetation > 0.22f) {
+                    c.brain.contact_subkind = 2; // grazing flora
+                    c.brain.decision_cooldown = std::min(c.brain.decision_cooldown, 0.45f);
                     // Grazing ground flora: purely depends on cellulase_gut enzyme!
                     wc_s.vegetation = std::max(0.05f, wc_s.vegetation - 0.05f);
-                    float gain = (0.30f * c.genome.cellulase_gut + 0.06f * c.genome.amylase_gut) * 0.65f;
-                    float fiber_pain = (c.genome.cellulase_gut < 0.30f) ? 0.08f : 0.0f;
+                    float herb_ok = (c.genome.cellulase_gut > 0.40f) ? 1.0f : 0.08f;
+                    float gain = 0.28f * c.genome.cellulase_gut * herb_ok;
+                    float fiber_pain = (c.genome.cellulase_gut < 0.35f) ? 0.26f : 0.0f;
                     c.phys.glucose = std::min(1.0f, c.phys.glucose + gain);
-                    c.phys.hydration = std::min(1.0f, c.phys.hydration + 0.05f);
+                    c.phys.hydration = std::min(1.0f, c.phys.hydration + 0.04f * herb_ok);
                     outcome[OUT_ENERGY] = gain * 2.5f;
-                    outcome[OUT_HYDRATION] = 0.12f;
+                    outcome[OUT_HYDRATION] = 0.04f * herb_ok * 2.5f;
                     outcome[OUT_INTEGRITY] = -fiber_pain;
                     outcome[OUT_AROUSAL] = 0.12f;
                     if (gain > 0.08f && c.brain.protos[c.brain.focus_proto].confidence[ACT_INGEST] < 0.20f) {
                         events.nutrition_discoveries++;
                     }
                     learned_now = true;
+                } else {
+                    c.brain.decision_cooldown = 0.0f;
                 }
+            } else {
+                // Targeted matter/creature vanished -> re-evaluate immediately!
+                c.brain.decision_cooldown = 0.0f;
             }
         } else if (act == ACT_DRAPE && target_m && target_m->alive && target_m->flexibility >= 0.45f) {
             if (c.worn_cover_id == static_cast<int32_t>(target_m->id)) {
@@ -926,6 +990,7 @@ private:
             c.brain.baseline_integrity = c.phys.integrity;
             c.brain.baseline_oxytocin = c.phys.oxytocin;
         } else if (act == ACT_WORK_RUB) {
+            c.brain.decision_cooldown = std::min(c.brain.decision_cooldown, 0.45f);
             Matter* left = find_matter(c.held_left_id);
             Matter* right = find_matter(c.held_right_id);
             Matter* a = left ? left : right;
@@ -1043,6 +1108,8 @@ private:
                 learned_now = true;
             }
         } else if (act == ACT_SOCIAL_GROOM && target_c && target_c->alive) {
+            c.brain.decision_cooldown = std::min(c.brain.decision_cooldown, 0.45f);
+            target_c->heading = std::atan2(c.y - target_c->y, c.x - target_c->x);
             // Affiliative grooming & optional food sharing if holding consumable matter!
             float oxy_gain = 0.18f * c.genome.oxytocin_gain;
             c.phys.oxytocin = std::min(1.0f, c.phys.oxytocin + oxy_gain);
@@ -1099,22 +1166,42 @@ private:
                 Creature* male   = c.phys.is_female ? target_c : &c;
                 const SocialEdge* fe = brain::get_social(*female, male->id);
                 float fear_block = fe ? fe->fear : 0.0f;
-                if (!female->phys.is_pregnant && female->phys.repro_hormone > 0.30f && fear_block < 0.45f) {
+                if (!female->phys.is_pregnant && female->phys.repro_hormone > 0.32f && fear_block < 0.45f) {
                     female->phys.is_pregnant = true;
                     female->phys.gestation_progress = 0.01f;
                     female->phys.mate_father_id = male->id;
                     female->phys.embryo_genome = genetics::recombine_and_mutate(
                         female->genome, male->genome, config.mutation_rate, config.mutation_scale, rng);
                     female->phys.has_embryo = true;
-                    female->phys.oxytocin = std::min(1.0f, female->phys.oxytocin + 0.30f);
-                    male->phys.oxytocin   = std::min(1.0f, male->phys.oxytocin + 0.25f);
+                    female->phys.oxytocin = std::min(1.0f, female->phys.oxytocin + 0.28f);
+                    male->phys.oxytocin   = std::min(1.0f, male->phys.oxytocin + 0.24f);
+                    female->phys.repro_hormone = 0.04f;
+                    male->phys.repro_hormone   = 0.05f; // natural post-intimacy refractory satiety
+                    // Synchronize mutual physical intimacy posture smoothly once (~3.5s)
+                    c.brain.action_timer = 4.0f;
+                    c.brain.decision_cooldown = 3.5f;
+                    target_c->brain.current_action = ACT_MATE;
+                    target_c->brain.focus_creature_id = static_cast<int32_t>(c.id);
+                    target_c->brain.focus_x = c.x;
+                    target_c->brain.focus_y = c.y;
+                    target_c->brain.in_contact = true;
+                    target_c->brain.action_pulse = 1.0f;
+                    target_c->brain.action_timer = 4.0f;
+                    target_c->brain.decision_cooldown = 3.5f;
+                    target_c->heading = std::atan2(c.y - target_c->y, c.x - target_c->x);
                     if (SocialEdge* e1 = brain::find_or_create_social(c, target_c->id, target_c->social_pheromone, tick_count)) {
-                        e1->affection = std::min(1.0f, e1->affection + 0.25f);
-                        e1->trust = std::min(1.0f, e1->trust + 0.15f);
+                        e1->affection = std::min(1.0f, e1->affection + 0.22f);
+                        e1->trust = std::min(1.0f, e1->trust + 0.14f);
                     }
-                    outcome[OUT_OXYTOCIN] = 0.55f;
-                    outcome[OUT_AROUSAL]  = 0.45f;
+                    outcome[OUT_OXYTOCIN] = 0.35f;
+                    outcome[OUT_AROUSAL]  = 0.40f;
                     rewarded = true;
+                    learned_now = true;
+                } else {
+                    // Partner already pregnant, fearful, or not hormonally receptive -> respect boundary and move on
+                    c.phys.repro_hormone = std::max(0.15f, c.phys.repro_hormone - 0.12f);
+                    c.brain.decision_cooldown = 0.15f;
+                    outcome[OUT_OXYTOCIN] = -0.05f;
                     learned_now = true;
                 }
             }
@@ -1129,38 +1216,68 @@ private:
     }
 
     void replenish_ecology() {
-        if (matters.size() >= 1400) return;
+        // Count edible biomass independently from inert stones/branches so stones NEVER starve the biosphere!
+        int edible_count = 0;
+        for (const auto& m : matters) {
+            if (!m.alive) continue;
+            if (m.origin_tag == MAT_FRUIT_BERRY || m.origin_tag == MAT_TUBER
+                || m.origin_tag == MAT_NUT_SEED || m.origin_tag == MAT_HERB_MEDICINE
+                || m.origin_tag == MAT_MEAT || m.origin_tag == MAT_CARCASS) {
+                edible_count++;
+            }
+        }
+
         // Biological seed/tuber germination on moist fertile ground (emergent gardens!)
-        for (size_t i = 0; i < matters.size() && matters.size() < 1400; ++i) {
+        for (size_t i = 0; i < matters.size() && edible_count < 520 && matters.size() < MAX_MATTER_CAP - 30; ++i) {
             const Matter& m = matters[i];
-            if (!m.alive || m.held_by_id >= 0 || m.age_sec < 70.0f) continue;
+            if (!m.alive || m.held_by_id >= 0 || m.age_sec < 65.0f) continue;
             if (m.origin_tag == MAT_FRUIT_BERRY || m.origin_tag == MAT_TUBER || m.origin_tag == MAT_NUT_SEED) {
                 const WorldCell& wc = env.cell_at(m.x, m.y);
-                if (wc.water_depth < 0.15f && wc.soil_moisture > 0.42f && rng.uniform01() < 0.012f) {
-                    float gx = clampf(m.x + rng.range(-2.2f, 2.2f), 8.0f, WORLD_SIZE - 8.0f);
-                    float gy = clampf(m.y + rng.range(-2.2f, 2.2f), 8.0f, WORLD_SIZE - 8.0f);
+                if (wc.water_depth < 0.15f && wc.soil_moisture > 0.40f && rng.uniform01() < 0.020f) {
+                    float gx = clampf(m.x + rng.range(-2.4f, 2.4f), 8.0f, WORLD_SIZE - 8.0f);
+                    float gy = clampf(m.y + rng.range(-2.4f, 2.4f), 8.0f, WORLD_SIZE - 8.0f);
                     if (m.origin_tag == MAT_FRUIT_BERRY) matters.push_back(chem::make_berry(next_matter_id++, gx, gy, rng));
                     else if (m.origin_tag == MAT_TUBER) matters.push_back(chem::make_tuber(next_matter_id++, gx, gy, rng));
                     else matters.push_back(chem::make_nut(next_matter_id++, gx, gy, rng));
+                    edible_count++;
                 }
             }
         }
-        for (int k = 0; k < 26 && matters.size() < 1400; ++k) {
-            if (matters.size() >= MAX_MATTER_CAP - 10) break;
-            float x = rng.range(16.0f, WORLD_SIZE - 16.0f);
-            float y = rng.range(16.0f, WORLD_SIZE - 16.0f);
+
+        // Recycle stale unheld inert detritus if near capacity so inert clutter can never starve the biosphere
+        if (edible_count < 540 && matters.size() >= MAX_MATTER_CAP - 60) {
+            int recycled = 0;
+            for (auto& m : matters) {
+                if (recycled >= 40) break;
+                if (!m.alive || m.held_by_id >= 0 || m.worn_by_id >= 0 || m.is_composite || m.burn_rate > 0.01f) continue;
+                if (m.age_sec > 240.0f && (m.origin_tag == MAT_WOOD_BRANCH || m.origin_tag == MAT_FIBER_VINE || m.origin_tag == MAT_LEAF_BROAD || m.origin_tag == MAT_FUNGUS_TOXIC)) {
+                    m.alive = false;
+                    recycled++;
+                }
+            }
+        }
+
+        // Continuous botanical regrowth across fertile biomes & river valleys (ensures edible food never goes extinct!)
+        int spawn_budget = (edible_count < 540) ? 38 : 8;
+        for (int k = 0; k < spawn_budget && matters.size() < MAX_MATTER_CAP - 10; ++k) {
+            float x = (k % 2 == 0) ? rng.range(260.0f, 780.0f) : rng.range(16.0f, WORLD_SIZE - 16.0f);
+            float y = (k % 2 == 0) ? rng.range(280.0f, 780.0f) : rng.range(16.0f, WORLD_SIZE - 16.0f);
             const WorldCell& cell = env.cell_at(x, y);
-            if (cell.water_depth > 0.22f || cell.vegetation < 0.22f) continue;
+            if (cell.water_depth > 0.20f || cell.vegetation < 0.18f) continue;
 
             float r = rng.uniform01();
-            if (r < 0.30f) matters.push_back(chem::make_berry(next_matter_id++, x, y, rng));
-            else if (r < 0.48f) matters.push_back(chem::make_tuber(next_matter_id++, x, y, rng));
-            else if (r < 0.64f) matters.push_back(chem::make_branch(next_matter_id++, x, y, rng));
-            else if (r < 0.78f) matters.push_back(chem::make_fiber(next_matter_id++, x, y, rng));
-            else if (r < 0.88f) matters.push_back(chem::make_broad_leaf(next_matter_id++, x, y, rng));
-            else if (r < 0.94f) matters.push_back(chem::make_nut(next_matter_id++, x, y, rng));
-            else if (r < 0.97f) matters.push_back(chem::make_medicinal_herb(next_matter_id++, x, y, rng));
-            else matters.push_back(chem::make_toxic_fungus(next_matter_id++, x, y, rng));
+            if (edible_count < 600) {
+                if (r < 0.54f) matters.push_back(chem::make_berry(next_matter_id++, x, y, rng));
+                else if (r < 0.84f) matters.push_back(chem::make_tuber(next_matter_id++, x, y, rng));
+                else if (r < 0.94f) matters.push_back(chem::make_nut(next_matter_id++, x, y, rng));
+                else matters.push_back(chem::make_medicinal_herb(next_matter_id++, x, y, rng));
+                edible_count++;
+            } else if (matters.size() < 1300) {
+                if (r < 0.35f) matters.push_back(chem::make_branch(next_matter_id++, x, y, rng));
+                else if (r < 0.65f) matters.push_back(chem::make_fiber(next_matter_id++, x, y, rng));
+                else if (r < 0.85f) matters.push_back(chem::make_broad_leaf(next_matter_id++, x, y, rng));
+                else matters.push_back(chem::make_toxic_fungus(next_matter_id++, x, y, rng));
+            }
         }
     }
 };

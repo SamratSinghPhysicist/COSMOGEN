@@ -470,19 +470,20 @@ inline void step_matter_physics(
 
     // Chemical scent emissions into local field
     if (m.chem.carbohydrate > 0.25f && m.decay < 0.5f && m.nutrition_left > 0.1f) {
-        env.add_scent(m.x, m.y, 0, 0.12f * dt); // sweet plant scent
+        env.add_scent(m.x, m.y, 0, 0.26f * dt); // sweet plant scent
     }
     if ((m.chem.protein > 0.15f || m.decay > 0.15f) && m.origin_tag != MAT_HIDE_PELT) {
-        env.add_scent(m.x, m.y, 1, (0.14f + 0.45f * m.decay) * dt); // protein / decay scent
+        env.add_scent(m.x, m.y, 1, (0.20f + 0.45f * m.decay) * dt); // protein / decay scent
     }
 
     // Organic Spoilage & Decomposition -> Soil Nutrients
-    bool organic_perishable = (m.chem.protein > 0.12f && m.origin_tag != MAT_HIDE_PELT && m.origin_tag != MAT_BONE)
-                           || (m.chem.carbohydrate > 0.20f && m.chem.water > 0.25f);
-    if (organic_perishable && m.held_by_id < 0 && m.worn_by_id < 0) {
+    bool is_animal_flesh = (m.chem.protein > 0.12f && m.origin_tag != MAT_HIDE_PELT && m.origin_tag != MAT_BONE);
+    bool is_moist_fruit  = (m.chem.carbohydrate > 0.20f && m.chem.water > 0.25f);
+    if ((is_animal_flesh || is_moist_fruit) && m.held_by_id < 0 && m.worn_by_id < 0) {
         float temp_factor = clampf((m.temperature_k - 270.0f) / 30.0f, 0.1f, 2.0f);
         float cook_preserve = 1.0f - 0.65f * m.cooked_fraction;
-        float spoil_rate = 0.00055f * temp_factor * cook_preserve * dt;
+        float spoil_base = is_animal_flesh ? 0.00028f : 0.00008f;
+        float spoil_rate = spoil_base * temp_factor * cook_preserve * dt;
         m.decay = std::min(1.0f, m.decay + spoil_rate);
         m.chem.pathogen_load = std::min(1.0f, m.chem.pathogen_load + spoil_rate * 0.8f);
         if (m.decay >= 0.99f || m.nutrition_left <= 0.02f) {

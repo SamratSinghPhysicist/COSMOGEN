@@ -35,15 +35,15 @@ inline void init_newborn_physiology(Physiology& p, const Genome& g, bool is_fema
     if (sp == SP_HUMAN) {
         p.maturation_age = 380.0f;
         p.gestation_duration = 180.0f;
-        p.lifespan_sec = 6000.0f;
+        p.lifespan_sec = 8000.0f;
     } else if (sp == SP_CANID || sp == SP_FELID) {
         p.maturation_age = 240.0f;
         p.gestation_duration = 120.0f;
-        p.lifespan_sec = 3800.0f;
+        p.lifespan_sec = 5200.0f;
     } else {
         p.maturation_age = 160.0f;
         p.gestation_duration = 95.0f;
-        p.lifespan_sec = 3000.0f;
+        p.lifespan_sec = 4600.0f;
     }
     (void)g;
 }
@@ -56,7 +56,13 @@ inline void init_founder_adult_physiology(Physiology& p, const Genome& g, bool i
     p.adipose_fat = rng.range(0.50f, 0.68f);
     p.glucose     = rng.range(0.72f, 0.86f);
     p.hydration   = rng.range(0.78f, 0.90f);
-    p.repro_hormone = rng.range(0.55f, 0.85f);
+    // Start emotionally & hormonally calm/neutral; emotions & bonds grow strictly from lived experience
+    p.oxytocin      = 0.25f;
+    p.serotonin     = 0.45f;
+    p.dopamine      = 0.36f;
+    p.cortisol      = 0.12f;
+    p.repro_hormone = 0.08f;
+    (void)rng;
 }
 
 inline float effective_warmth_comfort(float core_temp_k) {
@@ -108,27 +114,27 @@ inline bool step_physiology(
     float shivering = (p.core_temp_k < 309.5f && p.glucose > 0.08f)
         ? clampf((309.5f - p.core_temp_k) * 0.35f * (0.6f + 0.6f * g.cold_tolerance), 0.0f, 1.8f)
         : 0.0f;
-    float heat_gen = (0.72f * g.basal_metabolic + 0.65f * exertion_level + 1.35f * shivering) * 0.045f;
+    float heat_gen = (0.78f * g.basal_metabolic + 0.65f * exertion_level + 1.45f * shivering) * 0.048f;
     float evap_cool = (p.core_temp_k > 310.6f && p.hydration > 0.10f)
         ? clampf((p.core_temp_k - 310.6f) * 0.40f, 0.0f, 1.6f) * 0.050f * (1.0f - 0.55f * worn_insulation)
         : 0.0f;
-    float conduct_rate = (1.0f - total_insul) * 0.0028f * (0.70f + 0.30f * (1.0f / std::max(0.35f, scale)));
+    float conduct_rate = (1.0f - total_insul) * 0.00125f * (0.70f + 0.30f * (1.0f / std::max(0.35f, scale)));
     p.core_temp_k += (heat_gen - evap_cool - temp_diff * conduct_rate) * dt;
     p.core_temp_k = clampf(p.core_temp_k, 290.0f, 322.0f);
 
     // 3. Hydration Balance (~2.5-3.5 world days survival without water at temperate temp)
-    float sweat_loss = (p.core_temp_k > 310.8f) ? (p.core_temp_k - 310.8f) * 0.00055f : 0.0f;
-    float lact_water = (p.lactation_reserve > 0.05f) ? 0.00025f : 0.0f;
-    float water_loss = (0.0011f * g.basal_metabolic + 0.0014f * exertion_level + sweat_loss + lact_water) * dt;
+    float sweat_loss = (p.core_temp_k > 310.8f) ? (p.core_temp_k - 310.8f) * 0.00050f : 0.0f;
+    float lact_water = (p.lactation_reserve > 0.05f) ? 0.00022f : 0.0f;
+    float water_loss = (0.00095f * g.basal_metabolic + 0.0012f * exertion_level + sweat_loss + lact_water) * dt;
     p.hydration = clampf(p.hydration - water_loss, 0.0f, 1.0f);
 
     // 4. Metabolic Energy Balance (Glucose -> Lipolysis -> Catabolism)
-    float preg_burden = p.is_pregnant ? 0.35f : 0.0f;
-    float lact_burden = (p.lactation_reserve > 0.05f) ? 0.20f : 0.0f;
-    float infant_need = (p.stage == STAGE_INFANT) ? 0.35f : 0.0f; // rapid growth
-    float energy_burn = (0.00085f * g.basal_metabolic * (1.0f + preg_burden + lact_burden + infant_need)
-                       + 0.0018f * exertion_level
-                       + 0.0009f * shivering) * dt;
+    float preg_burden = p.is_pregnant ? 0.30f : 0.0f;
+    float lact_burden = (p.lactation_reserve > 0.05f) ? 0.18f : 0.0f;
+    float infant_need = (p.stage == STAGE_INFANT) ? 0.25f : 0.0f; // rapid growth
+    float energy_burn = (0.00058f * g.basal_metabolic * (1.0f + preg_burden + lact_burden + infant_need)
+                       + 0.0011f * exertion_level
+                       + 0.00060f * shivering) * dt;
     p.glucose -= energy_burn;
 
     // Lipolysis from adipose fat reserves when blood glucose dips
@@ -207,9 +213,12 @@ inline bool step_physiology(
     // 7. Gestation, Birth & Lactation
     if (p.stage == STAGE_ADULT) {
         float total_eng = p.glucose + 0.65f * p.adipose_fat;
-        float health_ok = (p.hydration > 0.40f && total_eng > 0.42f && p.integrity > 0.65f) ? 1.0f : 0.1f;
-        float repro_target = p.is_pregnant ? 0.1f : (0.78f * health_ok * (1.0f - 0.55f * p.cortisol));
-        p.repro_hormone = lerpf(p.repro_hormone, repro_target, 0.03f * dt);
+        bool safe_nourished = (p.hydration > 0.45f && total_eng > 0.45f && p.integrity > 0.68f && p.cortisol < 0.42f);
+        float repro_target = (p.is_pregnant || p.lactation_reserve > 0.25f)
+            ? 0.04f
+            : (safe_nourished ? (0.48f + 0.38f * p.oxytocin) : 0.06f);
+        float rate = safe_nourished ? 0.0042f : 0.0025f; // builds organically after Day 1.5-2 in sustained safety
+        p.repro_hormone = lerpf(p.repro_hormone, repro_target, rate * dt);
     } else {
         p.repro_hormone = 0.0f;
     }
@@ -238,11 +247,12 @@ inline bool step_physiology(
         0.0f, 1.0f
     );
     float target_cortisol = clampf(distress * (0.6f + 0.6f * g.cortisol_reactivity), 0.02f, 1.0f);
-    float target_serotonin = clampf(0.25f + 0.35f * p.glucose + 0.25f * p.hydration - 0.4f * target_cortisol, 0.05f, 1.0f);
-    p.cortisol  = lerpf(p.cortisol, target_cortisol, 0.15f * dt);
-    p.serotonin = lerpf(p.serotonin, target_serotonin, 0.08f * dt);
-    p.dopamine  = lerpf(p.dopamine, 0.45f, 0.12f * dt);
-    p.oxytocin  = lerpf(p.oxytocin, 0.30f, 0.04f * dt);
+    float target_serotonin = clampf(0.20f + 0.30f * p.glucose + 0.22f * p.hydration + 0.16f * p.oxytocin - 0.42f * target_cortisol, 0.04f, 1.0f);
+    float target_oxy = clampf(0.22f - 0.14f * target_cortisol, 0.06f, 0.32f);
+    p.cortisol  = lerpf(p.cortisol, target_cortisol, 0.14f * dt);
+    p.serotonin = lerpf(p.serotonin, target_serotonin, 0.07f * dt);
+    p.dopamine  = lerpf(p.dopamine, 0.34f, 0.09f * dt); // returns calmly toward baseline unless actively rewarded
+    p.oxytocin  = lerpf(p.oxytocin, target_oxy, 0.015f * dt); // slowly fades in isolation unless sustained by bonds
 
     if (p.integrity <= 0.01f) {
         c.alive = false;

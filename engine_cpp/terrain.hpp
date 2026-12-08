@@ -234,7 +234,7 @@ public:
         // 1. Update local temperature, evaporation, rain, vegetation growth
         for (int gy = 0; gy < GRID_N; ++gy) {
             float ny = static_cast<float>(gy) / GRID_N;
-            float base_lat_k = lerpf(304.5f, 275.5f, ny) + seasonal_tilt * (3.5f + 6.5f * ny);
+            float base_lat_k = lerpf(304.5f, 278.5f, ny) + seasonal_tilt * (3.0f + 5.5f * ny);
             for (int gx = 0; gx < GRID_N; ++gx) {
                 WorldCell& c = cells[gy * GRID_N + gx];
                 c.sunlight = global_solar * (1.0f - 0.55f * rain_intensity);
@@ -276,10 +276,10 @@ public:
                     c.vegetation = std::max(0.0f, c.vegetation - 0.01f * dt_env);
                 }
 
-                // Water pathogen clearance if flowing, buildup if stagnant warm puddle
+                // Water pathogen clearance if flowing, gentle low microbe level in natural ponds
                 if (c.water_depth > 0.01f) {
-                    float target_path = (c.water_flow > 0.25f) ? 0.02f : 0.14f;
-                    c.water_pathogen = lerpf(c.water_pathogen, target_path, 0.01f * dt_env);
+                    float target_path = (c.water_flow > 0.25f) ? 0.01f : 0.04f;
+                    c.water_pathogen = lerpf(c.water_pathogen, target_path, 0.02f * dt_env);
                     if (c.water_depth > 0.06f) {
                         c.scent[2] = std::min(6.0f, c.scent[2] + 0.22f * dt_env); // damp river vapor plume
                     }
@@ -323,10 +323,11 @@ public:
             cells[i].water_depth = clampf(cells[i].water_depth + scratch_a[i], 0.0f, 8.0f);
         }
 
-        // 3. 4-channel Chemical Scent Plume Diffusion + Decay (channel 2 humidity/smoke spreads wider)
+        // 3. 4-channel Chemical Scent Plume Diffusion + Decay (channel 2 humidity/smoke & 0/1 food aromas spread far)
         for (int ch = 0; ch < 4; ++ch) {
-            float diff_w = (ch == 2 || ch == 3) ? 0.36f : 0.24f;
-            float decay_rate = std::exp((ch == 2 ? -0.025f : -0.06f) * dt_env);
+            float diff_w = (ch == 2 || ch == 3) ? 0.36f : 0.32f;
+            float decay_k = (ch == 2) ? -0.022f : ((ch <= 1) ? -0.026f : -0.045f);
+            float decay_rate = std::exp(decay_k * dt_env);
             for (int gy = 1; gy < GRID_N - 1; ++gy) {
                 for (int gx = 1; gx < GRID_N - 1; ++gx) {
                     int i = gy * GRID_N + gx;

@@ -22,6 +22,11 @@ def test_blank_mind_initial_state() -> None:
         assert h["num_transitions"] == 0
         assert h["discoveries_made"] == 0
         assert h["worn_cover_id"] == -1
+        # Calm, neutral starting emotional & hormonal baseline (no preset lust or traits)
+        assert h["repro_hormone"] < 0.20
+        assert h["cortisol"] < 0.20
+        for val in h["mindset"].values():
+            assert 0.20 <= val <= 0.55
         mind = eng.get_creature_mind(h["id"])
         assert mind is not None
         assert len(mind["protos"]) == 0
@@ -30,10 +35,14 @@ def test_blank_mind_initial_state() -> None:
 
 
 def test_emergent_learning_survival_and_reproduction() -> None:
-    """Run 1650s (9.2 world days) and verify genuine unscripted learning, social imitation, and births."""
+    """Run 2400s (13.3 world days) and verify sustained human survival, natural emotional growth, calm mating, and births."""
     eng = CosmogenEngine(WorldConfig(seed=42))
     t0 = time.perf_counter()
-    eng.step(0.1, 16500)  # 1650 continuous seconds ~ 9.2 full diurnal cycles
+    eng.step(0.1, 1500)  # First 150s: founders explore & nourish rather than compulsive instant mating
+    early_humans = [c for c in eng.get_creatures() if c["species_tag"] == 0]
+    assert sum(1 for h in early_humans if h["current_action_id"] == 11) <= 2
+
+    eng.step(0.1, 22500)  # Reach 2400s total (~13.3 full diurnal cycles)
     wall = time.perf_counter() - t0
 
     s = eng.get_summary()
@@ -41,11 +50,12 @@ def test_emergent_learning_survival_and_reproduction() -> None:
     humans = [c for c in creatures if c["species_tag"] == 0]
 
     # CPU performance budget check (must run well faster than real time on CPU)
-    assert wall < 55.0, f"Too slow on CPU: {wall:.2f}s for 1650 sim seconds"
+    assert wall < 60.0, f"Too slow on CPU: {wall:.2f}s for 2400 sim seconds"
 
-    # Survival & reproduction through natural foraging/drinking/mating
-    assert s["humans_count"] >= 4, f"Founder humans failed to survive: {s}"
-    assert s["total_births"] >= 1, f"No natural births occurred over 7.5 days: {s}"
+    # Sustained survival & natural reproduction
+    assert s["humans_count"] >= 6, f"Founder/offspring humans failed to thrive: {s}"
+    assert s["total_births"] >= 1, f"No natural births occurred over 13+ days: {s}"
+    assert sum(1 for h in humans if h["current_action_id"] == 11) <= max(2, len(humans) // 3)
 
     # Emergent non-scripted knowledge acquisition
     assert s["water_discoveries"] >= 1

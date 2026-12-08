@@ -360,6 +360,9 @@ struct CognitiveState {
     float    focus_y           = 0.0f;
     float    action_timer      = 0.0f;
     float    decision_cooldown = 0.0f;
+    bool     in_contact        = false;
+    uint8_t  contact_subkind   = 0; // 0=default, 1=drinking_water, 2=eating_matter, 3=nursing
+    float    action_pulse      = 0.0f;
 
     // Pending outcome attribution window (for Rescorla-Wagner credit assignment)
     bool     pending_outcome     = false;

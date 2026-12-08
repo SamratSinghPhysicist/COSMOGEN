@@ -107,6 +107,9 @@ struct CreatureSnapC {
 
     int32_t  current_action;
     int32_t  plan_depth;
+    int32_t  in_contact;
+    int32_t  contact_subkind;
+    float    action_pulse;
     float    focus_x;
     float    focus_y;
     int32_t  focus_creature_id;
@@ -271,6 +274,9 @@ static void fill_creature_snap(const Creature& c, CreatureSnapC& s) {
 
     s.current_action = c.brain.current_action;
     s.plan_depth = c.brain.plan_depth;
+    s.in_contact = c.brain.in_contact ? 1 : 0;
+    s.contact_subkind = static_cast<int32_t>(c.brain.contact_subkind);
+    s.action_pulse = c.brain.action_pulse;
     s.focus_x = c.brain.focus_x;
     s.focus_y = c.brain.focus_y;
     s.focus_creature_id = c.brain.focus_creature_id;

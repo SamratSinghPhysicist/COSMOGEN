@@ -33,14 +33,14 @@ namespace brain {
 
 inline void init_blank_brain(Creature& c) {
     c.brain = CognitiveState{};
-    // Mindset begins purely from genetic temperament priors (zero cultural rules)
-    c.brain.mindset.curiosity    = clampf(c.genome.curiosity_drive, 0.1f, 0.95f);
-    c.brain.mindset.prosociality = clampf(0.30f + 0.50f * c.genome.oxytocin_gain, 0.1f, 0.95f);
-    c.brain.mindset.caution      = clampf(0.20f + 0.55f * c.genome.cortisol_reactivity, 0.1f, 0.95f);
-    c.brain.mindset.aggression   = clampf(0.15f + 0.35f * c.genome.dominance_bias, 0.05f, 0.85f);
-    c.brain.mindset.dominance    = clampf(c.genome.dominance_bias, 0.1f, 0.95f);
-    c.brain.mindset.norm_respect = clampf(c.genome.norm_sensitivity, 0.05f, 0.95f);
-    c.brain.mindset.hoarding     = 0.25f;
+    // Mindset starts neutral and grows organically from lifetime experience (NOT pre-set!)
+    c.brain.mindset.curiosity    = clampf(0.40f + 0.10f * c.genome.curiosity_drive, 0.35f, 0.52f);
+    c.brain.mindset.prosociality = clampf(0.40f + 0.10f * c.genome.oxytocin_gain, 0.35f, 0.52f);
+    c.brain.mindset.caution      = clampf(0.36f + 0.10f * c.genome.cortisol_reactivity, 0.30f, 0.50f);
+    c.brain.mindset.aggression   = clampf(0.32f + 0.08f * c.genome.dominance_bias, 0.26f, 0.44f);
+    c.brain.mindset.dominance    = clampf(0.38f + 0.10f * c.genome.dominance_bias, 0.32f, 0.50f);
+    c.brain.mindset.norm_respect = clampf(0.40f + 0.10f * c.genome.norm_sensitivity, 0.32f, 0.50f);
+    c.brain.mindset.hoarding     = 0.32f;
 }
 
 // Compute genomic sensory-weighted squared distance between stimulus vector and prototype
@@ -407,27 +407,38 @@ inline void learn_from_outcome(
         record_episode(c, sim_time_sec, proto_idx, action, other_id, actual_outcome, clampf(valence, -1.0f, 1.0f), arousal_salience);
     }
 
-    // Plastic Mindset Drift from lifetime experience (NOT fixed!)
+    // Plastic Mindset Drift from lifetime experience (bidirectional & organically earned!)
     Mindset& ms = c.brain.mindset;
     if (actual_outcome[OUT_OXYTOCIN] > 0.05f) {
-        ms.prosociality = clampf(ms.prosociality + 0.014f, 0.05f, 0.98f);
+        ms.prosociality = clampf(ms.prosociality + 0.014f * (0.6f + 0.4f * c.genome.oxytocin_gain), 0.05f, 0.98f);
         ms.caution      = clampf(ms.caution - 0.006f, 0.05f, 0.98f);
-        ms.aggression   = clampf(ms.aggression - 0.006f, 0.03f, 0.95f);
+        ms.aggression   = clampf(ms.aggression - 0.008f, 0.03f, 0.95f);
     }
     if (actual_outcome[OUT_INTEGRITY] < -0.10f) {
-        ms.caution      = clampf(ms.caution + 0.018f, 0.05f, 0.98f);
+        ms.caution      = clampf(ms.caution + 0.018f * (0.6f + 0.5f * c.genome.cortisol_reactivity), 0.05f, 0.98f);
         ms.hoarding     = clampf(ms.hoarding + 0.010f, 0.05f, 0.95f);
         if (action == ACT_STRIKE) {
             ms.aggression = clampf(ms.aggression - 0.008f, 0.03f, 0.95f);
+        } else if (c.phys.cortisol > 0.45f) {
+            ms.aggression = clampf(ms.aggression + 0.007f, 0.03f, 0.95f);
         }
+    }
+    if (c.phys.glucose < 0.28f && valence <= 0.02f) {
+        // Chronic scarcity & failed foraging naturally harden hoarding/defensiveness
+        ms.hoarding     = clampf(ms.hoarding + 0.008f, 0.05f, 0.95f);
+        ms.aggression   = clampf(ms.aggression + 0.006f * (0.5f + 0.5f * c.genome.dominance_bias), 0.03f, 0.95f);
+        ms.prosociality = clampf(ms.prosociality - 0.004f, 0.05f, 0.98f);
     }
     if (action == ACT_STRIKE && actual_outcome[OUT_ENERGY] > 0.05f) {
         // Successful predation/combat increases boldness & dominance
-        ms.aggression = clampf(ms.aggression + 0.012f, 0.03f, 0.95f);
-        ms.dominance  = clampf(ms.dominance + 0.010f, 0.05f, 0.98f);
+        ms.aggression = clampf(ms.aggression + 0.014f, 0.03f, 0.95f);
+        ms.dominance  = clampf(ms.dominance + 0.012f, 0.05f, 0.98f);
     }
     if (old_conf < 0.20f && valence > 0.05f) {
-        ms.curiosity = clampf(ms.curiosity + 0.012f, 0.05f, 0.98f);
+        ms.curiosity = clampf(ms.curiosity + 0.014f * (0.6f + 0.5f * c.genome.curiosity_drive), 0.05f, 0.98f);
+    }
+    if (p.social_approval[action] > 0.15f && valence > 0.04f) {
+        ms.norm_respect = clampf(ms.norm_respect + 0.008f * c.genome.norm_sensitivity, 0.05f, 0.98f);
     }
 
     // Emergent Protolanguage Symbol Grounding: if vocal_bandwidth is high & experience is salient,
@@ -518,8 +529,9 @@ inline void decide_action(
     compute_need_weights(c, w_need, total_deficit);
 
     float w_norm = c.genome.norm_sensitivity * c.brain.mindset.norm_respect * 1.25f;
-    float w_curiosity = (0.28f + 0.85f * c.brain.mindset.curiosity + 0.55f * total_deficit)
-                      * (1.0f - 0.50f * c.phys.cortisol);
+    float w_curiosity = (0.28f + 0.85f * c.brain.mindset.curiosity)
+                      * (1.0f - 0.50f * c.phys.cortisol)
+                      * (1.0f - 0.55f * clampf(total_deficit, 0.0f, 1.0f));
 
     // Precompute multi-step planned prototype bonuses (scaled by prefrontal planning_horizon!)
     int horizon = std::clamp(static_cast<int>(std::round(c.genome.planning_horizon)), 1, 5);
@@ -625,8 +637,10 @@ inline void decide_action(
                 bool self_held  = (item.matter_id == c.held_left_id || item.matter_id == c.held_right_id);
                 if (!both_hands && self_held) continue;
             }
-            if (a == ACT_MATE && (c.phys.stage != STAGE_ADULT || !item.is_adult_other || !item.other_diff_sex || c.phys.is_pregnant || c.phys.repro_hormone < 0.35f)) continue;
+            if (a == ACT_MATE && (c.phys.stage != STAGE_ADULT || !item.is_adult_other || !item.other_diff_sex || c.phys.is_pregnant || c.phys.lactation_reserve > 0.25f || c.phys.repro_hormone < 0.46f)) continue;
             if (a == ACT_INGEST && item.is_creature && !(c.phys.stage == STAGE_INFANT && item.other_lactating)) continue;
+            if (a == ACT_INGEST && item.is_water_patch && c.phys.hydration > 0.88f) continue; // gastric water satiety
+            if (a == ACT_INGEST && !item.is_water_patch && !item.is_creature && c.phys.glucose > 0.90f && p.confidence[ACT_INGEST] > 0.25f) continue;
             if (a == ACT_INGEST && !item.is_water_patch && !item.is_creature && item.features[13] < 0.1f && item.matter_id < 0 && c.genome.cellulase_gut < 0.35f && p.confidence[ACT_INGEST] > 0.25f && p.expected_delta[ACT_INGEST][OUT_ENERGY] < 0.05f) {
                 // Learned non-herbivore grass rejection naturally happens via negative/zero energy delta!
             }
@@ -636,8 +650,8 @@ inline void decide_action(
             for (int o = 0; o < OUTCOME_DIM; ++o) {
                 u += w_need[o] * p.expected_delta[a][o];
             }
-            // Cultural / social norm modulation
-            u += w_norm * p.social_approval[a];
+            // Cultural / social norm modulation (attenuated during life-threatening thirst/starvation)
+            u += w_norm * p.social_approval[a] * (1.0f - clampf(total_deficit * 1.2f, 0.0f, 0.85f));
 
             // Epistemic curiosity bonus for untried (prototype, action) pairs
             float conf = p.confidence[a];
@@ -646,7 +660,14 @@ inline void decide_action(
             if (a == ACT_APPROACH && conf < 0.2f) novelty *= 0.05f;
             if (a == ACT_DROP && conf < 0.1f) novelty *= 0.18f;
             if (a == ACT_FLEE && conf < 0.1f) novelty *= 0.10f;
-            if (a == ACT_STRIKE && conf < 0.1f && !item.is_creature) novelty *= (0.55f + 0.5f * c.genome.hand_dexterity);
+            if (a == ACT_STRIKE && conf < 0.1f) {
+                if (item.is_creature) {
+                    // Creatures don't randomly attack living peers out of idle curiosity unless hungry or threatened
+                    novelty *= (c.phys.glucose < 0.48f ? 0.55f : 0.06f);
+                } else {
+                    novelty *= (0.55f + 0.5f * c.genome.hand_dexterity);
+                }
+            }
             if (a == ACT_INGEST && conf < 0.1f) novelty *= (0.75f + 0.70f * (w_need[OUT_HYDRATION] + w_need[OUT_ENERGY]) * 0.30f);
             if (a == ACT_INGEST && conf < 0.15f && item.features[13] > 0.5f) {
                 // Sensory wetness cues invite tasting when dehydrated
@@ -661,21 +682,37 @@ inline void decide_action(
             if (a == ACT_DRAPE && c.worn_cover_id >= 0 && ambient_temp_k > 301.0f && worn_insulation > 0.3f) {
                 u -= 1.2f;
             }
+            // Urgent physiological need (thirst/hunger) defers non-survival tinkering/crafting
+            if ((c.phys.hydration < 0.50f || c.phys.glucose < 0.42f) && (a == ACT_WORK_RUB || (a == ACT_STRIKE && !item.is_creature && item.features[8] < 0.05f))) {
+                u -= 1.8f;
+            }
 
-            // Planning link bonus for multi-step preparation actions
-            if (plan_bonus > 0.05f && (a == ACT_GRASP || a == ACT_WORK_RUB || a == ACT_STRIKE || a == ACT_APPROACH)) {
-                u += plan_bonus * 0.75f;
+            // Planning link bonus for multi-step preparation actions ONLY when well-fed & hydrated
+            if (plan_bonus > 0.05f && c.phys.glucose > 0.62f && c.phys.hydration > 0.60f && (a == ACT_GRASP || a == ACT_WORK_RUB || a == ACT_STRIKE || a == ACT_APPROACH)) {
+                u += std::min(0.45f, plan_bonus * 0.35f);
                 best_depth = static_cast<uint8_t>(std::min(horizon, 3));
             }
 
-            // Social attitude modulation on creature-directed actions
+            // Social attitude modulation on creature-directed actions (emotions & intimacy grow from real bonds!)
             if (item.is_creature) {
+                float oxy_need = clampf(1.0f - c.phys.oxytocin, 0.0f, 1.0f);
+                float well_fed = (c.phys.hydration > 0.45f && c.phys.glucose > 0.38f) ? 1.0f : 0.04f;
                 if (a == ACT_SOCIAL_GROOM || a == ACT_MATE) {
-                    u += (rel_trust * 0.9f + rel_aff * 1.1f - rel_fear * 1.6f) * c.genome.oxytocin_gain;
-                    if (a == ACT_SOCIAL_GROOM) u += w_need[OUT_OXYTOCIN] * 0.45f * item.features[11];
+                    if (a == ACT_SOCIAL_GROOM) {
+                        // Gentle affiliative bonding when safe & socially under-stimulated (first step before closeness!)
+                        float peer_affil = (0.48f * item.features[11] + rel_trust * 0.40f + rel_aff * 0.45f - rel_fear * 1.6f);
+                        u = u * oxy_need * well_fed
+                          + peer_affil * oxy_need * well_fed * c.genome.oxytocin_gain
+                          + w_need[OUT_OXYTOCIN] * 0.32f * oxy_need * well_fed;
+                        if (conf < 0.2f) novelty *= (0.65f * well_fed);
+                    }
                     if (a == ACT_MATE) {
-                        float well_fed = (c.phys.hydration > 0.50f && c.phys.glucose > 0.40f) ? 1.0f : 0.15f;
-                        u += c.phys.repro_hormone * 2.8f * well_fed * (1.0f - c.phys.cortisol) * (0.4f + 0.6f * item.features[11]);
+                        // Intimacy grows naturally from comfort, safety, nourished state & earned social bond (zero compulsive stranger-lust!)
+                        novelty = 0.0f;
+                        float mate_fed = (c.phys.hydration > 0.56f && c.phys.glucose > 0.50f && c.phys.cortisol < 0.36f) ? 1.0f : 0.0f;
+                        float earned_bond = std::max(0.0f, rel_aff * 0.90f + rel_trust * 0.55f - rel_fear * 2.0f);
+                        float bond_gate = clampf(0.24f + earned_bond, 0.24f, 1.35f);
+                        u = (u * bond_gate + (earned_bond * 1.15f + 0.14f)) * c.phys.repro_hormone * mate_fed * (0.45f + 0.55f * item.features[11]);
                     }
                 } else if (a == ACT_FLEE) {
                     u += rel_fear * 2.4f + (p.features[14] > 0.6f ? 1.2f * c.brain.mindset.caution : 0.0f);
@@ -702,12 +739,17 @@ inline void decide_action(
             }
 
             float score = (u + novelty) * dist_factor + rng.range(0.0f, 0.06f);
-            // Smooth goal-commitment persistence so creatures complete walks to chosen resources
+            // Smooth goal-commitment persistence ONLY while walking toward chosen target (prevents gluing in place)
             bool same_target = (item.matter_id >= 0 && item.matter_id == c.brain.focus_matter_id)
                             || (item.creature_id >= 0 && item.creature_id == c.brain.focus_creature_id)
                             || (item.is_water_patch && c.brain.focus_matter_id < 0 && c.brain.focus_creature_id < 0 && c.brain.current_action == ACT_INGEST);
             if (same_target && a == c.brain.current_action) {
-                score += 0.32f;
+                if (item.dist > reach_approx) {
+                    score += 0.32f;
+                } else if (a == ACT_WORK_RUB || a == ACT_STRIKE || a == ACT_SOCIAL_GROOM || a == ACT_GRASP) {
+                    // Natural behavioral habituation so creatures do not loop non-feeding actions endlessly
+                    score -= 0.32f;
+                }
             }
             if (score > best_score) {
                 best_score = score;
@@ -725,6 +767,7 @@ inline void decide_action(
     c.brain.current_action    = best_action;
     c.brain.planned_action    = best_action;
     c.brain.plan_depth        = best_depth;
+    c.brain.contact_subkind   = 0;
     c.brain.focus_proto       = best_proto;
     c.brain.focus_matter_id   = best_matter_id;
     c.brain.focus_creature_id = best_creature_id;
