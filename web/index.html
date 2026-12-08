@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>COSMOGEN — Living Emergent World</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <!-- Full-Screen 2.5D Game World Canvas -->
+  <canvas id="worldCanvas"></canvas>
+
+  <!-- Floating Compact Top Control Bar -->
+  <header class="hud-top">
+    <div class="hud-brand">
+      <span class="pulse-dot"></span>
+      <span class="title">COSMOGEN</span>
+      <span class="day-pill" id="statDay">Day 0.0 • Morning • 20°C</span>
+    </div>
+
+    <div class="hud-counts">
+      <span class="pop-chip"><span class="ico">🧑</span><b id="statHumans">8</b> Humans</span>
+      <span class="pop-chip"><span class="ico">🐺</span><b id="statCanids">8</b> Canids</span>
+      <span class="pop-chip"><span class="ico">🐱</span><b id="statFelids">6</b> Cats</span>
+      <span class="pop-chip"><span class="ico">🦌</span><b id="statFauna">34</b> Deer & Birds</span>
+      <span class="pop-chip fire-chip"><span class="ico">🔥</span><b id="statFires">0</b> Fires</span>
+      <span class="pop-chip"><span class="ico">🧬</span>Gen <b id="statGen">0</b></span>
+    </div>
+
+    <div class="hud-controls">
+      <button id="btnPause" class="btn btn-primary">Pause</button>
+      <div class="speed-strip">
+        <button class="btn speed-btn active" data-speed="1">1×</button>
+        <button class="btn speed-btn" data-speed="5">5×</button>
+        <button class="btn speed-btn" data-speed="25">25×</button>
+        <button class="btn speed-btn" data-speed="100">100×</button>
+      </div>
+      <button id="btnCenterValley" class="btn" title="Zoom to human valley">🌿 Valley</button>
+      <button id="btnResetCam" class="btn" title="Zoom out to entire world map">🗺️ Map</button>
+      <button id="btnLightning" class="btn" title="Click anywhere on ground to strike natural lightning">⚡</button>
+      <button id="btnToggleCard" class="btn" title="Show/hide Mind Inspector">🧠 Mind</button>
+      <button id="btnReset" class="btn btn-danger" title="Start a fresh universe">New</button>
+    </div>
+  </header>
+
+  <!-- Floating Bottom-Left Plain-English Story Feed -->
+  <div class="story-ticker" id="storyTicker"></div>
+
+  <!-- Floating Bottom-Center Simple Legend / Controls Hint -->
+  <div class="hint-bar">
+    <span>Drag to pan • Scroll to zoom • Click any Human, Wolf, Cat, or Deer to see what they're thinking</span>
+    <label class="mini-check"><input type="checkbox" id="chkFollow" checked /> Follow Selected</label>
+    <label class="mini-check"><input type="checkbox" id="chkBubbles" checked /> Thought Bubbles</label>
+    <label class="mini-check">Climate <input type="range" id="climateSlider" min="-15" max="15" step="1" value="0" style="width:70px" /> <span id="climateLabel">0°C</span></label>
+  </div>
+
+  <!-- Floating Right Plain-English Character & Mind Card -->
+  <aside class="mind-drawer" id="mindDrawer">
+    <div class="drawer-tabs">
+      <button class="dtab active" data-dtab="story">Character Mind</button>
+      <button class="dtab" data-dtab="world">World Progress</button>
+      <button class="dtab" data-dtab="science">Neural / DNA</button>
+    </div>
+
+    <div class="drawer-body">
+      <div id="dtab-story" class="dpanel active">
+        <div id="characterCard">Click any character on the map to read their mind!</div>
+      </div>
+      <div id="dtab-world" class="dpanel">
+        <div id="worldProgressCard"></div>
+      </div>
+      <div id="dtab-science" class="dpanel">
+        <div id="scienceCard">Select a character to inspect raw sensory prototypes, causal transitions, and 32-gene DNA.</div>
+      </div>
+    </div>
+  </aside>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
